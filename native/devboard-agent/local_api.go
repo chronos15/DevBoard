@@ -499,11 +499,27 @@ func localAgentOriginAllowed(origin, appURL string) bool {
 	if err1 == nil && err2 == nil && strings.EqualFold(originURL.Scheme, app.Scheme) && strings.EqualFold(originURL.Host, app.Host) {
 		return true
 	}
+	// Both published domains can be used with an agent configured for TaskBoard.
+	if err1 == nil && err2 == nil && taskBoardPublishedOrigin(originURL) && taskBoardPublishedOrigin(app) {
+		return true
+	}
 	host := ""
 	if err1 == nil {
 		host = strings.ToLower(originURL.Hostname())
 	}
 	return host == "localhost" || host == "127.0.0.1"
+}
+
+func taskBoardPublishedOrigin(value *url.URL) bool {
+	if !strings.EqualFold(value.Scheme, "https") {
+		return false
+	}
+	switch strings.ToLower(value.Host) {
+	case "taskboard.softworksistema.com.br", "taskboard.softworklicense.com.br":
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeLocalAgentJSON(r *http.Request, target any) error {

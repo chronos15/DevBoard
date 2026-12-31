@@ -2,6 +2,8 @@ import type { DeveloperIdeRecord, DeveloperLocalProjectRecord } from "@/lib/deve
 
 const AGENT_ORIGIN = "http://127.0.0.1:43827"
 const AGENT_HEADER = { "X-Devboard-Agent": "1" }
+const PASSIVE_RETRY_DELAY_MS = 60_000
+let passiveRetryAt = 0
 
 export type DeveloperAgentUpdateStatus = {
   state?: "idle" | "updating" | "completed" | "failed" | string
@@ -182,20 +184,22 @@ export async function openDeveloperProjectSmart(
 
 
 export async function getDeveloperAgentActivity(): Promise<DeveloperAgentActivity | null> {
-  if (typeof window === "undefined") return null
+  if (typeof window === "undefined" || Date.now() < passiveRetryAt) return null
   try {
     return await agentFetch<DeveloperAgentActivity>("/v1/activity", { method: "GET" }, 1200)
   } catch {
+    passiveRetryAt = Date.now() + PASSIVE_RETRY_DELAY_MS
     return null
   }
 }
 
 export async function syncDeveloperAgentSession(payload: DeveloperAgentSessionPayload): Promise<boolean> {
-  if (typeof window === "undefined") return false
+  if (typeof window === "undefined" || Date.now() < passiveRetryAt) return false
   try {
     await agentFetch<{ ok: boolean }>("/v1/session", { method: "POST", body: JSON.stringify(payload) }, 1500)
     return true
   } catch {
+    passiveRetryAt = Date.now() + PASSIVE_RETRY_DELAY_MS
     return false
   }
 }

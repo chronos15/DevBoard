@@ -10,53 +10,10 @@ import { scopeFollowUpProjects, scopeMyWorkProjects } from "@/lib/follow-up-acce
 import { followUpUnreadLevel, isFollowUpUnreadNotification } from "@/lib/follow-up-unread"
 import { resolveFollowUpMentionShortcut } from "@/lib/follow-up-mention-shortcuts"
 
-function FollowUpPageSkeleton() {
-  return (
-    <div className="grid h-full min-h-0 w-full animate-pulse overflow-hidden md:grid-cols-[260px_minmax(0,1fr)] xl:grid-cols-[64px_290px_minmax(0,1fr)_245px]">
-      <div className="hidden border-r border-border bg-muted/25 p-2 xl:block">
-        <div className="mx-auto h-8 w-8 rounded-lg bg-muted" />
-        <div className="mt-5 space-y-2">
-          {Array.from({ length: 8 }).map((_, i) => <div key={i} className="mx-auto size-10 rounded-xl bg-muted" />)}
-        </div>
-      </div>
-      <div className="hidden border-r border-border bg-muted/15 p-3 md:block">
-        <div className="h-10 rounded-xl bg-muted" />
-        <div className="mt-5 space-y-2">
-          {Array.from({ length: 9 }).map((_, i) => <div key={i} className="h-10 rounded-lg bg-muted" />)}
-        </div>
-      </div>
-      <div className="min-w-0 bg-background/50 p-4 sm:p-6">
-        <div className="h-10 w-2/3 rounded-lg bg-muted" />
-        <div className="mt-8 space-y-6">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="flex gap-3">
-              <div className="size-9 shrink-0 rounded-full bg-muted" />
-              <div className="min-w-0 flex-1 space-y-2">
-                <div className="h-3 w-40 rounded bg-muted" />
-                <div className="h-4 w-[78%] rounded bg-muted" />
-                <div className="h-4 w-[54%] rounded bg-muted" />
-              </div>
-            </div>
-          ))}
-        </div>
-        <div className="mt-10 h-12 rounded-xl bg-muted" />
-      </div>
-      <div className="hidden border-l border-border bg-muted/15 p-3 xl:block">
-        <div className="h-8 rounded-lg bg-muted" />
-        <div className="mt-5 space-y-3">
-          {Array.from({ length: 7 }).map((_, i) => <div key={i} className="h-9 rounded-lg bg-muted" />)}
-        </div>
-      </div>
-    </div>
-  )
-}
-
 export function FollowUpPage({ mineOnly: mineOnlyProp = false }: { mineOnly?: boolean } = {}) {
   const { projects, runningSubIds, currentUserId, currentUserRole, notifications, preferences } = useStore()
   const router = useRouter()
   const searchParams = useSearchParams()
-  const [loading, setLoading] = React.useState(true)
-  const switchTimerRef = React.useRef<number | null>(null)
 
   const scopedProjects = React.useMemo(
     () => scopeFollowUpProjects(projects, currentUserId, currentUserRole),
@@ -104,7 +61,6 @@ export function FollowUpPage({ mineOnly: mineOnlyProp = false }: { mineOnly?: bo
 
   const showProject = React.useCallback((nextProjectId: string, subactivityId?: string | null, timelineId?: string | null, activityId?: string | null) => {
     if (!nextProjectId) return
-    setLoading(true)
     const params = new URLSearchParams()
     if (mineOnly) params.set("mine", "1")
     params.set("project", nextProjectId)
@@ -113,19 +69,6 @@ export function FollowUpPage({ mineOnly: mineOnlyProp = false }: { mineOnly?: bo
     if (timelineId) params.set("focus", timelineId)
     router.replace(`${basePath}?${params.toString()}`, { scroll: false })
   }, [basePath, mineOnly, router])
-
-  React.useEffect(() => {
-    if (!visibleProjects.length || !projectId) {
-      setLoading(false)
-      return
-    }
-    if (switchTimerRef.current) window.clearTimeout(switchTimerRef.current)
-    setLoading(true)
-    switchTimerRef.current = window.setTimeout(() => setLoading(false), 180)
-    return () => {
-      if (switchTimerRef.current) window.clearTimeout(switchTimerRef.current)
-    }
-  }, [projectId, visibleProjects.length])
 
   React.useEffect(() => {
     if (!projectId || requestedProjectId === projectId) return
@@ -200,7 +143,7 @@ export function FollowUpPage({ mineOnly: mineOnlyProp = false }: { mineOnly?: bo
       </header>
 
       <div className="min-h-0 min-w-0 flex-1 overflow-hidden">
-        {!visibleProjects.length ? (
+        {!selectedProject ? (
           <div className="flex h-full items-center justify-center p-6 text-center">
             <div>
               <span className="mx-auto flex size-12 items-center justify-center rounded-2xl bg-muted text-muted-foreground">
@@ -210,8 +153,6 @@ export function FollowUpPage({ mineOnly: mineOnlyProp = false }: { mineOnly?: bo
               <p className="mt-1 text-xs text-muted-foreground">{mineOnly ? "Quando você for responsável ou participante de uma atividade, ela aparecerá aqui." : "Você verá aqui apenas atividades e subatividades relacionadas a você."}</p>
             </div>
           </div>
-        ) : !selectedProject || loading ? (
-          <FollowUpPageSkeleton />
         ) : (
           <ProjectFollowUp
             key={selectedProject.id}

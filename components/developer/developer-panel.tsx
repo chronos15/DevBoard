@@ -218,11 +218,7 @@ export function DeveloperPanel() {
 
   const loadSettings = React.useCallback(async () => {
     if (!currentUserId || currentUserRole !== "developer") return
-    const legacySelect = "work_start,work_end,break_start,break_end,work_days,hydration_goal_ml,hydration_cup_ml,hydration_reminder_minutes,notify_shift_end,notify_hydration,music_provider,music_url,ide_kind,ide_workspace_path,ide_custom_uri,focus_minutes,break_minutes,auto_focus_on_timer,auto_open_ide_on_timer,auto_open_music_on_timer,notify_forgotten_timer,forgotten_timer_minutes,notify_wrapup,wrapup_minutes"
-    let result = await supabase.from("developer_settings").select(`${legacySelect},idle_detection_enabled,idle_threshold_minutes`).eq("user_id", currentUserId).maybeSingle()
-    if (result.error && /idle_detection_enabled|idle_threshold_minutes/i.test(result.error.message)) {
-      result = await supabase.from("developer_settings").select(legacySelect).eq("user_id", currentUserId).maybeSingle()
-    }
+    const result = await supabase.from("developer_settings").select("*").eq("user_id", currentUserId).maybeSingle()
     if (result.error) throw result.error
     const mapped = mapDeveloperSettings(result.data)
     setSettings(mapped)

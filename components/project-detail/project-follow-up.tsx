@@ -786,17 +786,108 @@ const MemberLine = React.memo(function MemberLine({
   )
 })
 
-function AttachmentCard({
+const FOLLOW_UP_PAGE_SIZE = 40
+
+function AttachmentCard(props: React.ComponentProps<typeof AttachmentContent>) {
+  const { attachment, localPreview } = props
+  const cardRef = React.useRef<HTMLDivElement>(null)
+  const supabase = React.useMemo(() => createClient(), [])
+  const kind = inferAttachmentKind(attachment)
+  const [requested, setRequested] = React.useState(false)
+  const [attempt, setAttempt] = React.useState(0)
+  const [signed, setSigned] = React.useState<{ path: string; url: string } | null>(null)
+  const [failed, setFailed] = React.useState(false)
+  const [mediaFailed, setMediaFailed] = React.useState(false)
+  const path = attachment.storagePath
+  const source = attachment.dataUrl ?? (signed?.path === path ? signed?.url : undefined)
+  const inlineMedia = kind === "image" || kind === "video" || kind === "audio"
+  const needsSigning = Boolean(inlineMedia && !attachment.dataUrl && !localPreview && path)
+
+  React.useEffect(() => {
+    if (kind !== "image" || requested || !cardRef.current || typeof IntersectionObserver === "undefined") return
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!entry.isIntersecting) return
+      setRequested(true)
+      observer.disconnect()
+    })
+    observer.observe(cardRef.current)
+    return () => observer.disconnect()
+  }, [kind, requested])
+
+  React.useEffect(() => {
+    if (!requested || !needsSigning || !path) return
+    let active = true
+    const timeout = window.setTimeout(() => {
+      active = false
+      setFailed(true)
+    }, 12_000)
+    const storage = supabase.storage.from(ATTACHMENTS_BUCKET)
+    void (async () => {
+      try {
+        const { data, error } = await storage.createSignedUrl(path, 3600)
+        if (!active) return
+        if (error || !data?.signedUrl) setFailed(true)
+        else setSigned({ path, url: data.signedUrl })
+      } catch {
+        if (active) setFailed(true)
+      } finally {
+        window.clearTimeout(timeout)
+      }
+    })()
+    return () => {
+      active = false
+      window.clearTimeout(timeout)
+    }
+  }, [attempt, needsSigning, path, requested, supabase])
+
+  const needsInteraction = (inlineMedia && !localPreview && (source || path)) || kind === "text"
+  if ((needsInteraction && (!requested || (needsSigning && !source))) || failed || mediaFailed) {
+    const unavailable = failed || mediaFailed
+    const loading = requested && !unavailable
+    return (
+      <div ref={cardRef}>
+        <button
+          type="button"
+          className="mt-2 flex min-h-14 max-w-full items-center gap-2 rounded-xl border border-border bg-muted/25 px-3 py-2 text-left text-xs hover:bg-muted/50"
+          disabled={loading}
+          onClick={() => {
+            setFailed(false)
+            setMediaFailed(false)
+            if (requested) {
+              setSigned(null)
+              setAttempt((current) => current + 1)
+            }
+            setRequested(true)
+          }}
+        >
+          {loading ? <LoaderCircle className="size-4 shrink-0 animate-spin" /> : <KindIcon kind={kind} className="size-4 shrink-0 text-primary" />}
+          <span className="min-w-0 break-all">
+            {attachment.name}
+            <span className="block text-muted-foreground">
+              {loading ? "Carregando anexo…" : unavailable ? "Não foi possível carregar. Tentar novamente" : "Carregar prévia"}
+            </span>
+          </span>
+        </button>
+      </div>
+    )
+  }
+
+  return <AttachmentContent {...props} resolvedUrl={source} onMediaError={() => setMediaFailed(true)} />
+}
+
+function AttachmentContent({
   attachment,
   resolvedUrl,
   localPreview,
   onMediaReady,
+  onMediaError,
   onSendEditedImage,
 }: {
   attachment: AttachmentEntry
   resolvedUrl?: string
   localPreview?: LocalMediaPreview
   onMediaReady?: () => void
+  onMediaError?: () => void
   onSendEditedImage?: (file: File) => Promise<boolean | void>
 }) {
   const href = resolvedUrl ?? attachment.dataUrl
@@ -840,6 +931,7 @@ function AttachmentCard({
             <img
               src={displayHref}
               alt={attachment.name}
+              onError={localPreview ? undefined : onMediaError}
               onLoad={(event) => {
                 const image = event.currentTarget
                 setLoadedVisual({ source: displayHref, width: image.naturalWidth, height: image.naturalHeight })
@@ -891,6 +983,7 @@ function AttachmentCard({
               controlsList="nofullscreen"
               playsInline
               preload="metadata"
+              onError={localPreview ? undefined : onMediaError}
               onLoadedMetadata={(event) => {
                 const video = event.currentTarget
                 setLoadedVisual({ source: displayHref, width: video.videoWidth, height: video.videoHeight })
@@ -942,7 +1035,7 @@ function AttachmentCard({
           <FileAudio className="size-4 text-primary" />
           <span className="truncate">{attachment.name}</span>
         </div>
-        <audio src={href} controls className="w-full" />
+        <audio src={href} controls preload="none" onError={onMediaError} className="w-full" />
       </div>
     )
   }
@@ -962,7 +1055,7 @@ function AttachmentCard({
     )
   }
 
-  const previewAvailable = effectiveKind === "text" || effectiveKind === "pdf" || effectiveKind === "audio"
+  const previewAvailable = effectiveKind === "pdf" || effectiveKind === "audio"
   const downloadable = Boolean(href || attachment.textContent !== undefined || attachment.storagePath)
 
   return (
@@ -1139,7 +1232,6 @@ export function ProjectFollowUp({
   const [pendingUploads, setPendingUploads] = React.useState<PendingFollowUpUpload[]>([])
   const [deletingActivityId, setDeletingActivityId] = React.useState<string | null>(null)
   const [recordingSeconds, setRecordingSeconds] = React.useState(0)
-  const [resolvedUrls, setResolvedUrls] = React.useState<Record<string, string>>({})
   const [mobileNavigatorOpen, setMobileNavigatorOpen] = React.useState(false)
   const [mobileMembersOpen, setMobileMembersOpen] = React.useState(false)
   const [watchingIds, setWatchingIds] = React.useState<string[]>([])
@@ -1611,7 +1703,7 @@ export function ProjectFollowUp({
   }
 
   async function resolvePdfAttachment(attachment: AttachmentEntry): Promise<SubactivityPdfAttachment> {
-    let sourceUrl = attachment.dataUrl || resolvedUrls[attachment.id]
+    let sourceUrl = attachment.dataUrl
     if (!sourceUrl && attachment.storagePath) {
       const { data, error } = await supabase.storage.from(ATTACHMENTS_BUCKET).createSignedUrl(attachment.storagePath, 15 * 60)
       if (!error && data?.signedUrl) sourceUrl = data.signedUrl
@@ -2058,10 +2150,56 @@ export function ProjectFollowUp({
     return items.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())
   }, [currentUserId, groupedMessageIds, pendingComments, pendingUploads, project.logs, savedMessageGroupIds, selectedActivity, selectedSub, workSessions])
 
+  const [historyWindow, setHistoryWindow] = React.useState<{ subId: string; firstId: string } | null>(null)
+  const [requestedFocus, setRequestedFocus] = React.useState<{ subId: string; itemId: string } | null>(null)
+  const prependAnchorRef = React.useRef<{ subId: string; itemId: string; offset: number } | null>(null)
+  const loadedMarkIdsRef = React.useRef(new Set<string>())
+  const defaultStart = Math.max(0, timeline.length - FOLLOW_UP_PAGE_SIZE)
+  const savedStart = historyWindow?.subId === selectedSubId
+    ? timeline.findIndex((item) => item.id === historyWindow?.firstId)
+    : -1
+  const visibleStart = savedStart < 0 ? defaultStart : Math.min(savedStart, defaultStart)
+  const visibleTimeline = React.useMemo(() => timeline.slice(visibleStart), [timeline, visibleStart])
+  const firstVisibleId = visibleTimeline[0]?.id
+
+  React.useLayoutEffect(() => {
+    if (!selectedSubId || !firstVisibleId) return
+    if (historyWindow?.subId !== selectedSubId || savedStart < 0) {
+      setHistoryWindow({ subId: selectedSubId, firstId: firstVisibleId })
+    }
+  }, [firstVisibleId, historyWindow, savedStart, selectedSubId])
+
+  React.useLayoutEffect(() => {
+    const anchor = prependAnchorRef.current
+    if (!anchor) return
+    prependAnchorRef.current = null
+    const viewport = timelineViewportRef.current
+    const element = document.getElementById(`followup-timeline-${anchor.itemId}`)
+    if (!viewport || !element || selectedSubId !== anchor.subId) return
+    viewport.scrollTop += element.getBoundingClientRect().top - viewport.getBoundingClientRect().top - anchor.offset
+  }, [firstVisibleId, selectedSubId])
+
+  function loadOlderTimeline() {
+    if (!selectedSubId || visibleStart === 0 || prependAnchorRef.current || requestedFocus) return
+    const viewport = timelineViewportRef.current
+    const anchor = document.getElementById(`followup-timeline-${firstVisibleId}`)
+    if (viewport && anchor && firstVisibleId) {
+      prependAnchorRef.current = {
+        subId: selectedSubId,
+        itemId: firstVisibleId,
+        offset: anchor.getBoundingClientRect().top - viewport.getBoundingClientRect().top,
+      }
+    }
+    releaseInitialBottomLock()
+    stickTimelineToBottomRef.current = false
+    setHistoryWindow({ subId: selectedSubId, firstId: timeline[Math.max(0, visibleStart - FOLLOW_UP_PAGE_SIZE)].id })
+  }
+
   const lastTimelineItemId = timeline.at(-1)?.id ?? null
 
   React.useEffect(() => {
     lastTimelineItemRef.current = lastTimelineItemId
+    setRequestedFocus((current) => current && current.subId === selectedSubId ? current : null)
     stickTimelineToBottomRef.current = true
     setHasNewTimelineItems(false)
   }, [selectedSubId])
@@ -2149,22 +2287,46 @@ export function ProjectFollowUp({
   const currentLocalMatchId = localSearchMatches[localSearchIndex] ?? null
   const localSearchMatchSet = React.useMemo(() => new Set(localSearchMatches), [localSearchMatches])
 
+  const visibleCommentIdsKey = visibleTimeline
+    .filter((item) => item.kind === "comment")
+    .map((item) => item.targetId)
+    .join("|")
+
   React.useEffect(() => {
-    const commentIds = (selectedSub?.comments ?? []).map((comment) => comment.id)
+    loadedMarkIdsRef.current = new Set()
     setMarkedCommentIds(new Set())
-    if (!currentUserId || !commentIds.length) return
-    let cancelled = false
-    void supabase
-      .from("followup_comment_marks")
-      .select("comment_id")
-      .eq("user_id", currentUserId)
-      .in("comment_id", commentIds)
-      .then(({ data, error }) => {
-        if (cancelled || error) return
-        setMarkedCommentIds(new Set((data ?? []).map((row: any) => row.comment_id)))
-      })
-    return () => { cancelled = true }
-  }, [currentUserId, selectedSub?.comments, supabase])
+  }, [currentUserId, selectedSubId])
+
+  React.useEffect(() => {
+    if (!currentUserId || !visibleCommentIdsKey) return
+    const controller = new AbortController()
+    const loadedIds = loadedMarkIdsRef.current
+    const commentIds = visibleCommentIdsKey.split("|").filter((id) => !loadedIds.has(id))
+
+    async function loadMarks() {
+      for (let offset = 0; offset < commentIds.length && !controller.signal.aborted; offset += FOLLOW_UP_PAGE_SIZE) {
+        const ids = commentIds.slice(offset, offset + FOLLOW_UP_PAGE_SIZE)
+        const { data, error } = await supabase
+          .from("followup_comment_marks")
+          .select("comment_id")
+          .eq("user_id", currentUserId)
+          .in("comment_id", ids)
+          .abortSignal(controller.signal)
+        if (error || controller.signal.aborted) continue
+        const markedIds = new Set((data ?? []).map((row: { comment_id: string }) => row.comment_id))
+        const freshIds = ids.filter((id) => !loadedIds.has(id))
+        for (const id of freshIds) loadedIds.add(id)
+        setMarkedCommentIds((current) => {
+          const next = new Set(current)
+          for (const id of freshIds) if (markedIds.has(id)) next.add(id)
+          return next
+        })
+      }
+    }
+
+    void loadMarks()
+    return () => controller.abort()
+  }, [currentUserId, selectedSubId, supabase, visibleCommentIdsKey])
 
   React.useEffect(() => {
     setReactionPickerItemId(null)
@@ -2269,21 +2431,6 @@ export function ProjectFollowUp({
     }
   }, [currentUserId, presenceAllowedMemberIdsKey, project.id, selectedSubId, supabase, workspaceId])
 
-  React.useEffect(() => {
-    const attachments = (selectedSub?.attachments ?? []).filter((attachment) => attachment.active)
-    const pending = attachments.filter((attachment) => attachment.storagePath && !attachment.dataUrl && !resolvedUrls[attachment.id])
-    if (!pending.length) return
-    let cancelled = false
-
-    void Promise.all(pending.map(async (attachment) => {
-      const { data, error } = await supabase.storage.from(ATTACHMENTS_BUCKET).createSignedUrl(attachment.storagePath!, 3600)
-      if (error || !data?.signedUrl || cancelled) return
-      setResolvedUrls((current) => ({ ...current, [attachment.id]: data.signedUrl }))
-    }))
-
-    return () => { cancelled = true }
-  }, [resolvedUrls, selectedSub?.attachments, supabase])
-
   React.useLayoutEffect(() => {
     if (!selectedSubId) return
     lastInitialBottomSubRef.current = null
@@ -2300,7 +2447,7 @@ export function ProjectFollowUp({
 
     const firstFrame = window.requestAnimationFrame(() => {
       scrollTimelineToBottom()
-      window.requestAnimationFrame(scrollTimelineToBottom)
+      window.requestAnimationFrame(() => scrollTimelineToBottom())
     })
 
     bottomLockTimerRef.current = window.setTimeout(() => {
@@ -2322,16 +2469,16 @@ export function ProjectFollowUp({
     initialBottomLockRef.current = true
     const frame = window.requestAnimationFrame(() => {
       scrollTimelineToBottom()
-      window.requestAnimationFrame(scrollTimelineToBottom)
+      window.requestAnimationFrame(() => scrollTimelineToBottom())
     })
     return () => window.cancelAnimationFrame(frame)
   }, [selectedSubId, timeline.length])
 
   React.useEffect(() => {
     if (!initialBottomLockRef.current) return
-    const frame = window.requestAnimationFrame(scrollTimelineToBottom)
+    const frame = window.requestAnimationFrame(() => scrollTimelineToBottom())
     return () => window.cancelAnimationFrame(frame)
-  }, [timeline.length, resolvedUrls])
+  }, [timeline.length])
 
   React.useEffect(() => {
     setMentionIndex(0)
@@ -2413,13 +2560,14 @@ export function ProjectFollowUp({
 
   React.useEffect(() => {
     const pending = pendingTimelineFocusRef.current
-    if (!pending || !timeline.some((item) => item.id === pending)) return
+    if (!pending || (!timeline.some((item) => item.id === pending)
+      && !selectedSub?.attachments?.some((attachment) => attachment.active && `attachment-${attachment.id}` === pending))) return
     const timer = window.setTimeout(() => {
       focusTimelineItem(pending)
       pendingTimelineFocusRef.current = null
     }, 80)
     return () => window.clearTimeout(timer)
-  }, [initialTimelineId, selectedSubId, timeline])
+  }, [initialTimelineId, selectedSubId, selectedSub?.attachments, timeline])
 
   React.useEffect(() => {
     function handleSearchShortcut(event: KeyboardEvent) {
@@ -2709,6 +2857,9 @@ export function ProjectFollowUp({
     const nearBottom = viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 96
     stickTimelineToBottomRef.current = nearBottom
     if (nearBottom) setHasNewTimelineItems(false)
+    if (!initialBottomLockRef.current && !requestedFocus && !stickTimelineToBottomRef.current && viewport.scrollTop < 160) {
+      loadOlderTimeline()
+    }
   }
 
   function releaseInitialBottomLock() {
@@ -2721,6 +2872,7 @@ export function ProjectFollowUp({
 
   function handleTimelineUserMovement() {
     releaseInitialBottomLock()
+    if (timelineViewportRef.current && timelineViewportRef.current.scrollTop < 160) loadOlderTimeline()
     restoreSelectedApprovalCardOnMuralMovement()
   }
 
@@ -2730,12 +2882,32 @@ export function ProjectFollowUp({
   }
 
   function focusTimelineItem(itemId: string) {
+    if (!selectedSubId) return
+    const groupId = itemId.startsWith("attachment-")
+      ? selectedSub?.attachments?.find((attachment) => `attachment-${attachment.id}` === itemId)?.messageGroupId
+      : undefined
+    const target = timeline.find((item) => item.id === itemId)
+      ?? (groupId ? timeline.find((item) => item.kind === "comment" && item.comment.messageGroupId === groupId) : undefined)
+    if (!target) return
+    releaseInitialBottomLock()
+    stickTimelineToBottomRef.current = false
+    setRequestedFocus({ subId: selectedSubId, itemId: target.id })
+    const targetIndex = timeline.indexOf(target)
+    if (targetIndex < visibleStart) {
+      setHistoryWindow({ subId: selectedSubId, firstId: timeline[Math.max(0, targetIndex - 3)].id })
+    }
+  }
+
+  React.useEffect(() => {
+    if (!requestedFocus || requestedFocus.subId !== selectedSubId) return
+    const itemId = requestedFocus.itemId
     const element = document.getElementById(`followup-timeline-${itemId}`)
     if (!element) return
-    element.scrollIntoView({ behavior: "smooth", block: "center" })
+    element.scrollIntoView({ behavior: "instant", block: "center" })
     setFocusedTimelineId(itemId)
+    setRequestedFocus(null)
     window.setTimeout(() => setFocusedTimelineId((current) => current === itemId ? null : current), 1600)
-  }
+  }, [requestedFocus, selectedSubId, visibleTimeline])
 
   function moveLocalSearch(direction: 1 | -1) {
     if (!localSearchMatches.length) return
@@ -3017,6 +3189,7 @@ export function ProjectFollowUp({
 
   async function toggleCommentMark(commentId: string) {
     if (moduleReadOnly) return
+    const loadedIds = loadedMarkIdsRef.current
     const nextMarked = !markedCommentIds.has(commentId)
     const { error } = await supabase.rpc("toggle_followup_comment_mark", {
       p_comment_id: commentId,
@@ -3026,6 +3199,8 @@ export function ProjectFollowUp({
       setComposerError(toUserFacingError(error, "Não foi possível marcar a mensagem"))
       return
     }
+    if (loadedMarkIdsRef.current !== loadedIds) return
+    loadedIds.add(commentId)
     setMarkedCommentIds((current) => {
       const next = new Set(current)
       if (nextMarked) next.add(commentId)
@@ -3075,7 +3250,7 @@ export function ProjectFollowUp({
   function scrollAfterOptimisticInsert() {
     window.requestAnimationFrame(() => {
       scrollTimelineToBottom()
-      window.requestAnimationFrame(scrollTimelineToBottom)
+      window.requestAnimationFrame(() => scrollTimelineToBottom())
     })
   }
 
@@ -4199,7 +4374,14 @@ export function ProjectFollowUp({
                     </div>
                   ) : (
                     <div className="space-y-0.5">
-                      {timeline.map((item) => {
+                      {visibleStart > 0 && (
+                        <div className="flex justify-center pb-2">
+                          <Button type="button" variant="ghost" size="sm" onClick={loadOlderTimeline}>
+                            Carregar mensagens anteriores
+                          </Button>
+                        </div>
+                      )}
+                      {visibleTimeline.map((item) => {
                         const isLocalMatch = localSearchMatchSet.has(item.id)
                         const isCurrentLocalMatch = currentLocalMatchId === item.id
                         if (item.kind === "pending-comment") {
@@ -4238,7 +4420,7 @@ export function ProjectFollowUp({
                                   <div className="mt-2 space-y-2">
                                     {(groupedAttachments.get(item.pending.messageGroupId) ?? []).map((attachment) => (
                                       <div key={attachment.id} className="relative max-w-3xl">
-                                        <AttachmentCard attachment={attachment} resolvedUrl={resolvedUrls[attachment.id]} localPreview={localPreviewForAttachment(attachment)} onMediaReady={handleTimelineMediaReady} onSendEditedImage={!selectedDeveloperObserver ? sendEditedImageToCurrentFollowUp : undefined} />
+                                        <AttachmentCard attachment={attachment} localPreview={localPreviewForAttachment(attachment)} onMediaReady={handleTimelineMediaReady} onSendEditedImage={!selectedDeveloperObserver ? sendEditedImageToCurrentFollowUp : undefined} />
                                       </div>
                                     ))}
                                     {(groupedPendingUploads.get(item.pending.messageGroupId) ?? []).map(({ batch, file, index }) => (
@@ -4475,7 +4657,7 @@ export function ProjectFollowUp({
                                   <div className="mt-2 space-y-2">
                                     {(groupedAttachments.get(comment.messageGroupId) ?? []).map((attachment) => (
                                       <div key={attachment.id} className="group/grouped-attachment relative max-w-3xl">
-                                        <AttachmentCard attachment={attachment} resolvedUrl={resolvedUrls[attachment.id]} localPreview={localPreviewForAttachment(attachment)} onMediaReady={handleTimelineMediaReady} onSendEditedImage={!selectedDeveloperObserver ? sendEditedImageToCurrentFollowUp : undefined} />
+                                        <AttachmentCard attachment={attachment} localPreview={localPreviewForAttachment(attachment)} onMediaReady={handleTimelineMediaReady} onSendEditedImage={!selectedDeveloperObserver ? sendEditedImageToCurrentFollowUp : undefined} />
                                         <div className="absolute right-2 top-2 flex items-center gap-0.5 rounded-lg border border-border bg-card/95 p-0.5 opacity-100 shadow-sm sm:opacity-0 sm:transition-opacity sm:group-hover/grouped-attachment:opacity-100 sm:group-focus-within/grouped-attachment:opacity-100">
                                           <CopyEntityLinkButton
                                             href={followUpHref({ projectId: project.id, activityId: selectedActivity.id, subactivityId: selectedSub.id, timelineId: `attachment-${attachment.id}` })}
@@ -4578,7 +4760,6 @@ export function ProjectFollowUp({
                               <p className="tb-chat-text mt-1 text-foreground/90">enviou um arquivo</p>
                               <AttachmentCard
                                 attachment={item.attachment}
-                                resolvedUrl={resolvedUrls[item.attachment.id]}
                                 localPreview={localPreviewForAttachment(item.attachment)}
                                 onMediaReady={handleTimelineMediaReady}
                                 onSendEditedImage={!selectedDeveloperObserver ? sendEditedImageToCurrentFollowUp : undefined}

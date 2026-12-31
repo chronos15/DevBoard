@@ -33,9 +33,6 @@ import { getDeveloperAgentActivity, openDeveloperProjectSmart, syncDeveloperAgen
 import { getDeveloperVcsStatus } from "@/lib/developer/vcs"
 import { toUserFacingError } from "@/lib/user-facing-error"
 
-const SETTINGS_SELECT_LEGACY = "work_start,work_end,break_start,break_end,work_days,hydration_goal_ml,hydration_cup_ml,hydration_reminder_minutes,notify_shift_end,notify_hydration,music_provider,music_url,ide_kind,ide_workspace_path,ide_custom_uri,focus_minutes,break_minutes,auto_focus_on_timer,auto_open_ide_on_timer,auto_open_music_on_timer,notify_forgotten_timer,forgotten_timer_minutes,notify_wrapup,wrapup_minutes"
-const SETTINGS_SELECT = `${SETTINGS_SELECT_LEGACY},idle_detection_enabled,idle_threshold_minutes`
-
 type AgentPrompt =
   | { kind: "idle"; subId: string; idleSeconds: number; title: string; description: string }
   | { kind: "forgotten"; subId: string; title: string; description: string }
@@ -93,11 +90,8 @@ export function DeveloperAutomationAgent() {
 
   const loadAutomation = React.useCallback(async () => {
     if (!currentUserId || currentUserRole !== "developer") return
-    let settingsResult = await supabase.from("developer_settings").select(SETTINGS_SELECT).eq("user_id", currentUserId).maybeSingle()
-    if (settingsResult.error && /idle_detection_enabled|idle_threshold_minutes/i.test(settingsResult.error.message)) {
-      settingsResult = await supabase.from("developer_settings").select(SETTINGS_SELECT_LEGACY).eq("user_id", currentUserId).maybeSingle()
-    }
-    const [{ data: contextRows, error: contextError }, { data: ideRows }, { data: localRows }] = await Promise.all([
+    const [settingsResult, { data: contextRows, error: contextError }, { data: ideRows }, { data: localRows }] = await Promise.all([
+      supabase.from("developer_settings").select("*").eq("user_id", currentUserId).maybeSingle(),
       supabase.from("developer_contexts").select("id,name,devboard_project_id,local_project_id,ide_id,music_provider,music_url,auto_focus,auto_open_ide,auto_open_music,sort_order").eq("user_id", currentUserId).order("sort_order").order("created_at"),
       supabase.from("developer_ides").select("id,name,kind,icon,custom_uri_template").eq("user_id", currentUserId),
       supabase.from("developer_local_projects").select("id,name,folder_name,ide_id,legacy_path,devboard_project_id").eq("user_id", currentUserId),

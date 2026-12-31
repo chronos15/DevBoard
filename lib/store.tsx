@@ -1001,37 +1001,35 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setCurrentUserId(identity.user.id)
       setCurrentUserRole(identity.role)
 
-      // Carrega primeiro apenas o que é necessário para Dashboard, Projetos,
-      // Horas, Agenda e Configurações. Chat/reuniões não bloqueiam mais a
-      // abertura do restante do sistema.
-      const [nextMembers, nextProjects, nextNotifications, nextPreferences, nextWorkSessions, nextAqsReviews, nextSupportTopics, nextServiceRequests, nextServiceRequestUnits, nextWorkItemTypes, nextAccessPolicy] = await Promise.all([
+      const loadInBackground = <T,>(request: Promise<T>, apply: (value: T) => void, message: string) => {
+        void request.then(apply).catch((error) => fail(error, message))
+      }
+
+      const [nextMembers, nextProjects, nextPreferences, nextWorkSessions, nextAqsReviews, nextServiceRequests, nextAccessPolicy] = await Promise.all([
         loadMembers(supabase, identity.workspaceId),
         loadProjects(supabase, identity.workspaceId),
-        loadNotifications(supabase, identity.user.id),
         loadPreferences(supabase, identity.user.id),
         loadWorkSessions(supabase),
         loadAqsReviews(supabase, identity.workspaceId),
-        loadSupportTopics(supabase, identity.workspaceId),
         loadServiceRequests(supabase, identity.workspaceId),
-        loadServiceRequestUnits(supabase, identity.workspaceId),
-        loadWorkItemTypes(supabase, identity.workspaceId),
         loadMyWorkspaceAccess(supabase, identity.role),
       ])
 
       setMembers(nextMembers)
       setProjects(nextProjects)
-      setNotifications(nextNotifications)
       setPreferences(nextPreferences)
       setWorkSessions(nextWorkSessions)
       setAqsReviews(nextAqsReviews)
-      setSupportTopics(nextSupportTopics)
       setServiceRequests(nextServiceRequests)
-      setServiceRequestUnits(nextServiceRequestUnits)
-      setWorkItemTypes(nextWorkItemTypes)
       setCurrentAccessPolicy(nextAccessPolicy)
       setLastError(null)
       setHydrated(true)
       setRefreshing(false)
+
+      loadInBackground(loadNotifications(supabase, identity.user.id), setNotifications, "Não foi possível carregar as notificações")
+      loadInBackground(loadSupportTopics(supabase, identity.workspaceId), setSupportTopics, "Não foi possível carregar os tópicos")
+      loadInBackground(loadServiceRequestUnits(supabase, identity.workspaceId), setServiceRequestUnits, "Não foi possível carregar as unidades")
+      loadInBackground(loadWorkItemTypes(supabase, identity.workspaceId), setWorkItemTypes, "Não foi possível carregar os tipos de atividade")
 
       void Promise.all([
         loadChatConversations(supabase, identity.workspaceId),

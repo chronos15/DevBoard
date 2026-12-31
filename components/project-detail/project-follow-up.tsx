@@ -699,9 +699,16 @@ function PendingTimelineFile({
     )
   }
   if (kind === "video" && url) {
+    const { aspectRatio, ...videoWidth } = visualStyle ?? {}
     return (
-      <div className="relative mt-2 max-w-full overflow-hidden rounded-xl border border-border bg-black" style={visualStyle}>
-        <ZoomableVideoStage src={url} inlineFullscreen showHint={false} onLoadedMetadata={onMediaReady} />
+      <div className="relative mt-2 max-w-full overflow-hidden rounded-xl border border-border bg-black" style={videoWidth}>
+        <ZoomableVideoStage
+          src={url}
+          inlineFullscreen
+          inlineAspectRatio={aspectRatio}
+          showHint={false}
+          onLoadedMetadata={onMediaReady}
+        />
         {status === "sending" && (
           <span className="pointer-events-none absolute right-2 top-2 inline-flex h-7 items-center gap-1.5 rounded-lg bg-background/90 px-2 text-[0.58rem] font-medium text-muted-foreground shadow-sm backdrop-blur">
             <LoaderCircle className="size-3 animate-spin" />
@@ -1023,15 +1030,15 @@ function AttachmentContent({
   }
 
   if (effectiveKind === "video") {
+    const { aspectRatio, ...videoWidth } = localMediaBoxStyle(effectivePreview, 520)
+      ?? { width: "min(100%, 20rem)", aspectRatio: "16 / 9" }
     return (
-      <div
-        className="relative mt-2 max-w-full overflow-hidden rounded-xl border border-border bg-black"
-        style={localMediaBoxStyle(effectivePreview, 520) ?? { width: "min(100%, 20rem)", aspectRatio: "16 / 9" }}
-      >
+      <div className="relative mt-2 max-w-full overflow-hidden rounded-xl border border-border bg-black" style={videoWidth}>
         {displayHref ? (
           <ZoomableVideoStage
             src={displayHref}
             inlineFullscreen
+            inlineAspectRatio={aspectRatio}
             showHint={false}
             onError={localPreview ? undefined : onMediaError}
             onLoadedMetadata={(video) => {
@@ -1040,7 +1047,7 @@ function AttachmentContent({
             }}
           />
         ) : (
-          <div className="flex h-full items-center justify-center text-muted-foreground/55">
+          <div className="flex items-center justify-center text-muted-foreground/55" style={{ aspectRatio }}>
             <FileVideo className="size-7" />
           </div>
         )}

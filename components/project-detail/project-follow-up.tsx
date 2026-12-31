@@ -27,7 +27,6 @@ import {
   LoaderCircle,
   ListChecks,
   ListTodo,
-  Maximize2,
   Check,
   Menu,
   Mic,
@@ -96,7 +95,7 @@ import { FileDropOverlay } from "@/components/attachments/file-drop-overlay"
 import { FilePreviewDialog } from "@/components/attachments/file-preview-dialog"
 import { InlineTextAttachment } from "@/components/attachments/inline-text-attachment"
 import { ImageViewerDialog } from "@/components/media/image-viewer-dialog"
-import { VideoViewerDialog } from "@/components/media/video-viewer-dialog"
+import { ZoomableVideoStage } from "@/components/media/video-viewer-dialog"
 import { ImageEditorDialog } from "@/components/media/image-editor-dialog"
 import { InlineMessageEditor } from "@/components/comments/inline-message-editor"
 import { TimelineJumpToLatest } from "@/components/chat/use-anchored-timeline"
@@ -702,7 +701,7 @@ function PendingTimelineFile({
   if (kind === "video" && url) {
     return (
       <div className="relative mt-2 max-w-full overflow-hidden rounded-xl border border-border bg-black" style={visualStyle}>
-        <video src={url} controls playsInline preload="metadata" onLoadedMetadata={onMediaReady} className="block h-full w-full object-contain" />
+        <ZoomableVideoStage src={url} inlineFullscreen showHint={false} onLoadedMetadata={onMediaReady} />
         {status === "sending" && (
           <span className="pointer-events-none absolute right-2 top-2 inline-flex h-7 items-center gap-1.5 rounded-lg bg-background/90 px-2 text-[0.58rem] font-medium text-muted-foreground shadow-sm backdrop-blur">
             <LoaderCircle className="size-3 animate-spin" />
@@ -713,7 +712,7 @@ function PendingTimelineFile({
     )
   }
   if (kind === "audio" && url) {
-    return <audio src={url} controls preload="metadata" onLoadedMetadata={onMediaReady} className="mt-2 w-full max-w-xl" />
+    return <FollowUpAudioPlayer src={url} name={file.name} onLoadedMetadata={onMediaReady} />
   }
   return (
     <div className="mt-2 flex max-w-xl items-center gap-3 rounded-xl border border-border bg-muted/30 px-3 py-3">
@@ -787,6 +786,61 @@ const MemberLine = React.memo(function MemberLine({
 })
 
 const FOLLOW_UP_PAGE_SIZE = 40
+const AUDIO_PLAYBACK_RATES = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2]
+
+function FollowUpAudioPlayer({
+  src,
+  name,
+  onLoadedMetadata,
+  onError,
+}: {
+  src: string
+  name: string
+  onLoadedMetadata?: () => void
+  onError?: () => void
+}) {
+  const audioRef = React.useRef<HTMLAudioElement>(null)
+  const [rate, setRate] = React.useState(1)
+  const rates = AUDIO_PLAYBACK_RATES.includes(rate)
+    ? AUDIO_PLAYBACK_RATES
+    : [...AUDIO_PLAYBACK_RATES, rate].sort((first, second) => first - second)
+
+  return (
+    <div className="mt-2 max-w-xl rounded-xl border border-border bg-muted/25 p-3">
+      <div className="mb-2 flex items-center justify-between gap-3">
+        <div className="tb-chat-title flex min-w-0 items-center gap-2 font-medium">
+          <FileAudio className="size-4 shrink-0 text-primary" />
+          <span className="truncate">{name}</span>
+        </div>
+        <select
+          aria-label="Velocidade do áudio"
+          value={rate}
+          onChange={(event) => {
+            const audio = audioRef.current
+            if (!audio) return
+            const nextRate = Number(event.currentTarget.value)
+            audio.defaultPlaybackRate = nextRate
+            audio.playbackRate = nextRate
+            setRate(nextRate)
+          }}
+          className="shrink-0 rounded-md border border-border bg-card px-2 py-1 text-xs text-foreground"
+        >
+          {rates.map((speed) => <option key={speed} value={speed}>{speed.toLocaleString("pt-BR")}×</option>)}
+        </select>
+      </div>
+      <audio
+        ref={audioRef}
+        src={src}
+        controls
+        preload="metadata"
+        onLoadedMetadata={onLoadedMetadata}
+        onError={onError}
+        onRateChange={(event) => setRate(event.currentTarget.playbackRate)}
+        className="block w-full"
+      />
+    </div>
+  )
+}
 
 function AttachmentCard(props: React.ComponentProps<typeof AttachmentContent>) {
   const { attachment, localPreview } = props
@@ -804,7 +858,7 @@ function AttachmentCard(props: React.ComponentProps<typeof AttachmentContent>) {
   const needsSigning = Boolean(inlineMedia && !attachment.dataUrl && !localPreview && path)
 
   React.useEffect(() => {
-    if (kind !== "image" || requested || !cardRef.current || typeof IntersectionObserver === "undefined") return
+    if (!inlineMedia || requested || !cardRef.current || typeof IntersectionObserver === "undefined") return
     const observer = new IntersectionObserver(([entry]) => {
       if (!entry.isIntersecting) return
       setRequested(true)
@@ -812,7 +866,7 @@ function AttachmentCard(props: React.ComponentProps<typeof AttachmentContent>) {
     })
     observer.observe(cardRef.current)
     return () => observer.disconnect()
-  }, [kind, requested])
+  }, [inlineMedia, requested])
 
   React.useEffect(() => {
     if (!requested || !needsSigning || !path) return
@@ -893,7 +947,6 @@ function AttachmentContent({
   const href = resolvedUrl ?? attachment.dataUrl
   const displayHref = localPreview?.url ?? href
   const [imageOpen, setImageOpen] = React.useState(false)
-  const [videoOpen, setVideoOpen] = React.useState(false)
   const [fileOpen, setFileOpen] = React.useState(false)
   const [loadedVisual, setLoadedVisual] = React.useState<{ source: string; width: number; height: number } | null>(null)
   const effectiveKind = inferAttachmentKind({
@@ -971,73 +1024,38 @@ function AttachmentContent({
 
   if (effectiveKind === "video") {
     return (
-      <>
-        <div
-          className={cn("group/video relative mt-2 max-w-full overflow-hidden rounded-xl border border-border", visualReady ? "bg-black" : "bg-muted/35", effectivePreview ? "w-auto" : "w-fit")}
-          style={localMediaBoxStyle(effectivePreview, 520) ?? (!visualReady && displayHref ? { width: "min(100%, 20rem)", aspectRatio: "16 / 9" } : undefined)}
-        >
-          {displayHref ? (
-            <video
-              src={displayHref}
-              controls
-              controlsList="nofullscreen"
-              playsInline
-              preload="metadata"
-              onError={localPreview ? undefined : onMediaError}
-              onLoadedMetadata={(event) => {
-                const video = event.currentTarget
-                setLoadedVisual({ source: displayHref, width: video.videoWidth, height: video.videoHeight })
-                onMediaReady?.()
-              }}
-              className={cn(
-                "taskboard-video-no-native-fullscreen block object-contain transition-opacity duration-150",
-                effectivePreview ? "h-full w-full" : "h-auto w-auto max-h-[520px] max-w-[min(100%,42rem)]",
-                visualReady ? "opacity-100" : "opacity-0",
-              )}
-            />
-          ) : (
-            <div className="flex h-36 w-60 max-w-full items-center justify-center text-muted-foreground/55">
-              <FileVideo className="size-7" />
-            </div>
-          )}
-          {displayHref && visualReady && (
-            <button
-              type="button"
-              onClick={() => setVideoOpen(true)}
-              className="absolute bottom-[4.25rem] right-2 z-10 flex size-8 items-center justify-center rounded-lg border border-primary/50 bg-black/75 text-primary shadow-md backdrop-blur transition-colors hover:bg-black/90 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50"
-              title="Expandir vídeo e usar zoom"
-              aria-label={`Expandir ${attachment.name}`}
-            >
-              <Maximize2 className="size-4" />
-            </button>
-          )}
-          {displayHref && !visualReady && (
-            <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted/35 text-[0.65rem] text-muted-foreground">
-              <LoaderCircle className="size-4 animate-spin" />
-              Carregando vídeo…
-            </div>
-          )}
-        </div>
-        <VideoViewerDialog
-          open={videoOpen}
-          onOpenChange={setVideoOpen}
-          src={displayHref}
-          title={attachment.name}
-        />
-      </>
+      <div
+        className="relative mt-2 max-w-full overflow-hidden rounded-xl border border-border bg-black"
+        style={localMediaBoxStyle(effectivePreview, 520) ?? { width: "min(100%, 20rem)", aspectRatio: "16 / 9" }}
+      >
+        {displayHref ? (
+          <ZoomableVideoStage
+            src={displayHref}
+            inlineFullscreen
+            showHint={false}
+            onError={localPreview ? undefined : onMediaError}
+            onLoadedMetadata={(video) => {
+              setLoadedVisual({ source: displayHref, width: video.videoWidth, height: video.videoHeight })
+              onMediaReady?.()
+            }}
+          />
+        ) : (
+          <div className="flex h-full items-center justify-center text-muted-foreground/55">
+            <FileVideo className="size-7" />
+          </div>
+        )}
+        {displayHref && !visualReady && (
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted/35 text-[0.65rem] text-muted-foreground">
+            <LoaderCircle className="size-4 animate-spin" />
+            Carregando vídeo…
+          </div>
+        )}
+      </div>
     )
   }
 
   if (effectiveKind === "audio" && href) {
-    return (
-      <div className="mt-2 max-w-xl rounded-xl border border-border bg-muted/25 p-3">
-        <div className="tb-chat-title mb-2 flex items-center gap-2 font-medium">
-          <FileAudio className="size-4 text-primary" />
-          <span className="truncate">{attachment.name}</span>
-        </div>
-        <audio src={href} controls preload="none" onError={onMediaError} className="w-full" />
-      </div>
-    )
+    return <FollowUpAudioPlayer src={href} name={attachment.name} onError={onMediaError} />
   }
 
   if (effectiveKind === "text") {

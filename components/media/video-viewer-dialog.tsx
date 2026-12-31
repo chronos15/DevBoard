@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { Minus, Plus, RotateCcw, X } from "lucide-react"
+import { Maximize, Minimize, Minus, Plus, RotateCcw, X } from "lucide-react"
 import { createPortal } from "react-dom"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
@@ -31,7 +31,9 @@ type ZoomableVideoStageProps = {
   videoClassName?: string
   showHint?: boolean
   autoPlay?: boolean
+  inlineFullscreen?: boolean
   onLoadedMetadata?: (video: HTMLVideoElement) => void
+  onError?: React.ReactEventHandler<HTMLVideoElement>
   onClose?: () => void
 }
 
@@ -58,13 +60,22 @@ function touchPoint(touch: Touch): Point {
   return { x: touch.clientX, y: touch.clientY }
 }
 
+function fittedVideoSize(video: HTMLVideoElement) {
+  const { videoWidth, videoHeight, offsetWidth, offsetHeight } = video
+  if (!videoWidth || !videoHeight) return { width: offsetWidth, height: offsetHeight }
+  const fit = Math.min(offsetWidth / videoWidth, offsetHeight / videoHeight)
+  return { width: videoWidth * fit, height: videoHeight * fit }
+}
+
 export function ZoomableVideoStage({
   src,
   className,
   videoClassName,
   showHint = true,
   autoPlay = false,
+  inlineFullscreen = false,
   onLoadedMetadata,
+  onError,
   onClose,
 }: ZoomableVideoStageProps) {
   const viewportRef = React.useRef<HTMLDivElement | null>(null)
@@ -78,6 +89,11 @@ export function ZoomableVideoStage({
   const [scale, setScale] = React.useState(1)
   const [offset, setOffset] = React.useState<Point>({ x: 0, y: 0 })
   const [gestureActive, setGestureActive] = React.useState(false)
+  const [fullscreenAvailable, setFullscreenAvailable] = React.useState(false)
+  const [fullscreen, setFullscreen] = React.useState(false)
+  const [supportsVideoCrop, setSupportsVideoCrop] = React.useState(false)
+  const zoomEnabled = !inlineFullscreen || fullscreen
+  const cropFullscreenVideo = fullscreen && supportsVideoCrop
 
   const clampOffset = React.useCallback((nextOffset: Point, nextScale: number) => {
     if (nextScale <= MIN_SCALE) return { x: 0, y: 0 }
@@ -85,6 +101,13 @@ export function ZoomableVideoStage({
     const viewport = viewportRef.current
     const video = videoRef.current
     if (!viewport || !video) return nextOffset
+
+    if (cropFullscreenVideo) {
+      const { width, height } = fittedVideoSize(video)
+      const maxX = width * (nextScale - 1) / 2
+      const maxY = height * (nextScale - 1) / 2
+      return { x: clamp(nextOffset.x, -maxX, maxX), y: clamp(nextOffset.y, -maxY, maxY) }
+    }
 
     const viewportRect = viewport.getBoundingClientRect()
     const baseWidth = video.offsetWidth
@@ -98,7 +121,7 @@ export function ZoomableVideoStage({
       x: clamp(nextOffset.x, -maxX, maxX),
       y: clamp(nextOffset.y, -maxY, maxY),
     }
-  }, [])
+  }, [cropFullscreenVideo])
 
   const applyTransform = React.useCallback((nextScale: number, nextOffset: Point) => {
     const clampedScale = clamp(nextScale, MIN_SCALE, MAX_SCALE)
@@ -123,6 +146,32 @@ export function ZoomableVideoStage({
   React.useEffect(() => {
     reset()
   }, [reset, src])
+
+  React.useEffect(() => {
+    if (!inlineFullscreen) return
+    const viewport = viewportRef.current
+    setFullscreenAvailable(Boolean(document.fullscreenEnabled && viewport?.requestFullscreen))
+    setSupportsVideoCrop(typeof CSS !== "undefined" && CSS.supports("object-view-box", "inset(10%)"))
+    const handleFullscreenChange = () => {
+      const expanded = document.fullscreenElement === viewport
+      setFullscreen(expanded)
+      if (!expanded) reset()
+    }
+    document.addEventListener("fullscreenchange", handleFullscreenChange)
+    return () => document.removeEventListener("fullscreenchange", handleFullscreenChange)
+  }, [inlineFullscreen, reset])
+
+  async function toggleFullscreen() {
+    const viewport = viewportRef.current
+    if (!viewport) return
+    try {
+      if (document.fullscreenElement === viewport) await document.exitFullscreen()
+      else await viewport.requestFullscreen()
+    } catch {
+      // Keep the browser's video control available if the container request fails.
+      setFullscreenAvailable(false)
+    }
+  }
 
   const setZoomAroundPoint = React.useCallback((nextScale: number, focalPoint?: Point) => {
     const currentScale = scaleRef.current
@@ -161,7 +210,7 @@ export function ZoomableVideoStage({
 
   React.useEffect(() => {
     const viewport = viewportRef.current
-    if (!viewport) return
+    if (!viewport || !zoomEnabled) return
 
     const handleWheel = (event: WheelEvent) => {
       event.preventDefault()
@@ -304,7 +353,7 @@ export function ZoomableVideoStage({
       viewport.removeEventListener("gesturechange", preventNativeGesture)
       viewport.removeEventListener("gestureend", preventNativeGesture)
     }
-  }, [applyTransform, isZoomToolbarTarget, zoomBy])
+  }, [applyTransform, isZoomToolbarTarget, zoomBy, zoomEnabled])
 
   React.useEffect(() => {
     const handleResize = () => applyTransform(scaleRef.current, offsetRef.current)
@@ -319,7 +368,7 @@ export function ZoomableVideoStage({
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
     // No desktop, o vídeo continua com todos os controles nativos. O deslocamento
     // do zoom só começa com Shift + arraste para não capturar play, volume ou seek.
-    if (event.pointerType !== "mouse" || !event.shiftKey || scaleRef.current <= MIN_SCALE) return
+    if (!zoomEnabled || event.pointerType !== "mouse" || !event.shiftKey || scaleRef.current <= MIN_SCALE) return
     event.preventDefault()
     event.stopPropagation()
     dragRef.current = {
@@ -355,10 +404,33 @@ export function ZoomableVideoStage({
     applyTransform(scaleRef.current, offsetRef.current)
   }
 
+  let zoomStyle: React.CSSProperties | undefined
+  if (cropFullscreenVideo && scale > MIN_SCALE && videoRef.current) {
+    // Crop the video image within the element so the controls stay in place.
+    const { width, height } = fittedVideoSize(videoRef.current)
+    if (width && height) {
+      const inset = (1 - 1 / scale) * 50
+      const x = offset.x / (width * scale) * 100
+      const y = offset.y / (height * scale) * 100
+      zoomStyle = { objectViewBox: `inset(${inset - y}% ${inset + x}% ${inset + y}% ${inset - x}%)` }
+    }
+  } else if (zoomEnabled && !cropFullscreenVideo) {
+    zoomStyle = {
+      transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+      transformOrigin: "center center",
+      transition: gestureActive ? "none" : "transform 100ms ease-out",
+    }
+  }
+
   return (
     <div
       ref={viewportRef}
-      className={cn("relative isolate min-h-0 select-none overflow-hidden overscroll-contain bg-black", className)}
+      className={cn(
+        "relative isolate min-h-0 select-none overflow-hidden bg-black",
+        zoomEnabled && "overscroll-contain",
+        inlineFullscreen && "h-full w-full [&:fullscreen]:rounded-none",
+        className,
+      )}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerEnd}
@@ -366,99 +438,127 @@ export function ZoomableVideoStage({
       onLostPointerCapture={handlePointerEnd}
       onContextMenu={(event) => event.stopPropagation()}
     >
-      <div
-        data-video-zoom-toolbar="true"
-        className="absolute left-1/2 top-2 z-20 flex -translate-x-1/2 touch-manipulation items-center gap-0.5 rounded-xl border border-white/10 bg-black/65 p-1 shadow-lg backdrop-blur-md sm:left-auto sm:right-3 sm:translate-x-0"
-      >
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className="size-8 text-white/80 hover:bg-white/10 hover:text-white"
-          onClick={() => zoomBy(-SCALE_STEP)}
-          disabled={scale <= MIN_SCALE}
-          title="Diminuir zoom"
-          aria-label="Diminuir zoom"
-        >
-          <Minus className="size-3.5" />
-        </Button>
+      {inlineFullscreen && fullscreenAvailable && !fullscreen && (
         <button
           type="button"
-          onClick={() => setZoomAroundPoint(scaleRef.current === MIN_SCALE ? 2 : MIN_SCALE)}
-          className="h-8 min-w-12 rounded-lg px-2 font-mono text-[0.65rem] text-white/75 transition-colors hover:bg-white/10 hover:text-white"
-          title="Alternar zoom"
+          onClick={() => void toggleFullscreen()}
+          className="absolute right-2 top-2 z-20 flex size-8 items-center justify-center rounded-lg bg-black/60 text-white hover:bg-black/85 focus-visible:outline-2 focus-visible:outline-white"
+          title="Tela cheia"
+          aria-label="Abrir vídeo em tela cheia"
         >
-          {Math.round(scale * 100)}%
+          <Maximize className="size-4" />
         </button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className="size-8 text-white/80 hover:bg-white/10 hover:text-white"
-          onClick={() => zoomBy(SCALE_STEP)}
-          disabled={scale >= MAX_SCALE}
-          title="Aumentar zoom"
-          aria-label="Aumentar zoom"
+      )}
+      {zoomEnabled && (
+        <div
+          data-video-zoom-toolbar="true"
+          className="absolute left-1/2 top-2 z-20 flex -translate-x-1/2 touch-manipulation items-center gap-0.5 rounded-xl border border-white/10 bg-black/65 p-1 shadow-lg backdrop-blur-md sm:left-auto sm:right-3 sm:translate-x-0"
         >
-          <Plus className="size-3.5" />
-        </Button>
-        <span className="mx-0.5 h-5 w-px bg-white/10" />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon-xs"
-          className="size-8 text-white/80 hover:bg-white/10 hover:text-white"
-          onClick={reset}
-          disabled={scale <= MIN_SCALE && offset.x === 0 && offset.y === 0}
-          title="Ajustar vídeo à tela"
-          aria-label="Ajustar vídeo à tela"
-        >
-          <RotateCcw className="size-3.5" />
-        </Button>
-        {onClose ? (
-          <>
-            <span className="mx-0.5 h-5 w-px bg-white/10" />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="size-8 text-white/80 hover:bg-white/10 hover:text-white"
+            onClick={() => zoomBy(-SCALE_STEP)}
+            disabled={scale <= MIN_SCALE}
+            title="Diminuir zoom"
+            aria-label="Diminuir zoom"
+          >
+            <Minus className="size-3.5" />
+          </Button>
+          <button
+            type="button"
+            onClick={() => setZoomAroundPoint(scaleRef.current === MIN_SCALE ? 2 : MIN_SCALE)}
+            className="h-8 min-w-12 rounded-lg px-2 font-mono text-[0.65rem] text-white/75 transition-colors hover:bg-white/10 hover:text-white"
+            title="Alternar zoom"
+          >
+            {Math.round(scale * 100)}%
+          </button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="size-8 text-white/80 hover:bg-white/10 hover:text-white"
+            onClick={() => zoomBy(SCALE_STEP)}
+            disabled={scale >= MAX_SCALE}
+            title="Aumentar zoom"
+            aria-label="Aumentar zoom"
+          >
+            <Plus className="size-3.5" />
+          </Button>
+          <span className="mx-0.5 h-5 w-px bg-white/10" />
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-xs"
+            className="size-8 text-white/80 hover:bg-white/10 hover:text-white"
+            onClick={reset}
+            disabled={scale <= MIN_SCALE && offset.x === 0 && offset.y === 0}
+            title="Ajustar vídeo à tela"
+            aria-label="Ajustar vídeo à tela"
+          >
+            <RotateCcw className="size-3.5" />
+          </Button>
+          {fullscreen ? (
             <Button
               type="button"
               variant="ghost"
               size="icon-xs"
               className="size-8 text-white/85 hover:bg-white/10 hover:text-white"
-              onClick={onClose}
-              title="Fechar vídeo"
-              aria-label="Fechar vídeo"
+              onClick={() => void toggleFullscreen()}
+              title="Sair da tela cheia"
+              aria-label="Sair da tela cheia"
             >
-              <X className="size-3.5" />
+              <Minimize className="size-3.5" />
             </Button>
-          </>
-        ) : null}
-      </div>
+          ) : onClose ? (
+            <>
+              <span className="mx-0.5 h-5 w-px bg-white/10" />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-xs"
+                className="size-8 text-white/85 hover:bg-white/10 hover:text-white"
+                onClick={onClose}
+                title="Fechar vídeo"
+                aria-label="Fechar vídeo"
+              >
+                <X className="size-3.5" />
+              </Button>
+            </>
+          ) : null}
+        </div>
+      )}
 
-      {showHint && (
+      {showHint && zoomEnabled && (
         <div className="pointer-events-none absolute bottom-2 left-2 z-20 rounded-lg bg-black/55 px-2 py-1 text-[0.58rem] text-white/65 backdrop-blur sm:bottom-3 sm:left-3 sm:text-[0.62rem]">
           <span className="sm:hidden">Pinça para ampliar · arraste com 1 dedo quando ampliado</span>
           <span className="hidden sm:inline">Roda do mouse: zoom · Shift + arraste: mover</span>
         </div>
       )}
 
-      <div className="absolute inset-0 flex items-center justify-center p-1.5 sm:p-3">
+      <div className={cn("absolute inset-0 flex items-center justify-center", !inlineFullscreen && "p-1.5 sm:p-3")}>
         <video
           ref={videoRef}
           src={src}
           controls
-          controlsList="nofullscreen"
+          controlsList={(!inlineFullscreen || fullscreenAvailable) ? "nofullscreen" : undefined}
           playsInline
           preload="metadata"
           autoPlay={autoPlay}
-          className={cn("taskboard-video-no-native-fullscreen max-h-full max-w-full object-contain will-change-transform", videoClassName)}
+          className={cn(
+            "max-h-full max-w-full object-contain",
+            (!inlineFullscreen || fullscreenAvailable) && "taskboard-video-no-native-fullscreen",
+            inlineFullscreen && (!fullscreen || cropFullscreenVideo) && "h-full w-full",
+            zoomEnabled && !cropFullscreenVideo && "will-change-transform",
+            videoClassName,
+          )}
+          onError={onError}
           onLoadedMetadata={(event) => {
             applyTransform(scaleRef.current, offsetRef.current)
             onLoadedMetadata?.(event.currentTarget)
           }}
-          style={{
-            transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
-            transformOrigin: "center center",
-            transition: gestureActive ? "none" : "transform 100ms ease-out",
-          }}
+          style={zoomStyle}
         />
       </div>
     </div>

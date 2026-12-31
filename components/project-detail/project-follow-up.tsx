@@ -1051,12 +1051,6 @@ function AttachmentContent({
             <FileVideo className="size-7" />
           </div>
         )}
-        {displayHref && !visualReady && (
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-2 bg-muted/35 text-[0.65rem] text-muted-foreground">
-            <LoaderCircle className="size-4 animate-spin" />
-            Carregando vídeo…
-          </div>
-        )}
       </div>
     )
   }

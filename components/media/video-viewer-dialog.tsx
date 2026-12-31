@@ -1,9 +1,10 @@
 "use client"
 
 import * as React from "react"
-import { Maximize, Minimize, Minus, Plus, RotateCcw, X } from "lucide-react"
+import { Minus, Plus, RotateCcw, X } from "lucide-react"
 import { createPortal } from "react-dom"
 import { Button } from "@/components/ui/button"
+import { InlineVideoControls } from "@/components/media/inline-video-controls"
 import { cn } from "@/lib/utils"
 
 const MIN_SCALE = 1
@@ -153,15 +154,22 @@ export function ZoomableVideoStage({
   React.useEffect(() => {
     if (!inlineFullscreen) return
     const viewport = viewportRef.current
+    const video = videoRef.current
     setFullscreenAvailable(Boolean(document.fullscreenEnabled && viewport?.requestFullscreen))
     setSupportsVideoCrop(typeof CSS !== "undefined" && CSS.supports("object-view-box", "inset(10%)"))
     const handleFullscreenChange = () => {
       const expanded = document.fullscreenElement === viewport
+      if (video) video.controls = document.fullscreenElement === video
       setFullscreen(expanded)
       if (!expanded) reset()
     }
+    const restoreInlineControls = () => { if (video) video.controls = false }
     document.addEventListener("fullscreenchange", handleFullscreenChange)
-    return () => document.removeEventListener("fullscreenchange", handleFullscreenChange)
+    video?.addEventListener("webkitendfullscreen", restoreInlineControls)
+    return () => {
+      document.removeEventListener("fullscreenchange", handleFullscreenChange)
+      video?.removeEventListener("webkitendfullscreen", restoreInlineControls)
+    }
   }, [inlineFullscreen, reset])
 
   async function toggleFullscreen() {
@@ -188,17 +196,21 @@ export function ZoomableVideoStage({
     }
 
     const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
-    try {
-      if (video?.webkitEnterFullscreen) {
-        video.webkitEnterFullscreen()
-        return
+    if (video) {
+      try {
+        if (video.webkitEnterFullscreen) {
+          video.controls = true
+          video.webkitEnterFullscreen()
+          return
+        }
+        if (video.requestFullscreen && document.fullscreenEnabled) {
+          video.controls = true
+          await video.requestFullscreen()
+          return
+        }
+      } catch {
+        video.controls = false
       }
-      if (video?.requestFullscreen && document.fullscreenEnabled) {
-        await video.requestFullscreen()
-        return
-      }
-    } catch {
-      // The browser can reject fullscreen while the player is embedded.
     }
     setFullscreenError(true)
   }
@@ -235,7 +247,7 @@ export function ZoomableVideoStage({
   }, [setZoomAroundPoint])
 
   const isZoomToolbarTarget = React.useCallback((target: EventTarget | null) => {
-    return target instanceof Element && Boolean(target.closest("[data-video-zoom-toolbar='true']"))
+    return target instanceof Element && Boolean(target.closest("[data-video-zoom-toolbar], [data-video-controls]"))
   }, [])
 
   React.useEffect(() => {
@@ -398,7 +410,8 @@ export function ZoomableVideoStage({
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
     // No desktop, o vídeo continua com todos os controles nativos. O deslocamento
     // do zoom só começa com Shift + arraste para não capturar play, volume ou seek.
-    if (!zoomEnabled || event.pointerType !== "mouse" || !event.shiftKey || scaleRef.current <= MIN_SCALE) return
+    if (!zoomEnabled || isZoomToolbarTarget(event.target) || event.pointerType !== "mouse"
+      || !event.shiftKey || scaleRef.current <= MIN_SCALE) return
     event.preventDefault()
     event.stopPropagation()
     dragRef.current = {
@@ -520,19 +533,7 @@ export function ZoomableVideoStage({
             >
               <RotateCcw className="size-3.5" />
             </Button>
-            {fullscreen ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-xs"
-                className="size-8 text-white/85 hover:bg-white/10 hover:text-white"
-                onClick={() => void toggleFullscreen()}
-                title="Sair da tela cheia"
-                aria-label="Sair da tela cheia"
-              >
-                <Minimize className="size-3.5" />
-              </Button>
-            ) : onClose ? (
+            {onClose ? (
               <>
                 <span className="mx-0.5 h-5 w-px bg-white/10" />
                 <Button
@@ -562,14 +563,14 @@ export function ZoomableVideoStage({
           <video
             ref={videoRef}
             src={src}
-            controls
-            controlsList={(!inlineFullscreen || fullscreenAvailable) ? "nofullscreen" : undefined}
+            controls={!inlineFullscreen}
+            controlsList={inlineFullscreen ? undefined : "nofullscreen"}
             playsInline
             preload="metadata"
             autoPlay={autoPlay}
             className={cn(
               "max-h-full max-w-full object-contain",
-              (!inlineFullscreen || fullscreenAvailable) && "taskboard-video-no-native-fullscreen",
+              !inlineFullscreen && "taskboard-video-no-native-fullscreen",
               inlineFullscreen && (!fullscreen || cropFullscreenVideo) && "h-full w-full",
               zoomEnabled && !cropFullscreenVideo && "will-change-transform",
               videoClassName,
@@ -582,20 +583,16 @@ export function ZoomableVideoStage({
             style={zoomStyle}
           />
         </div>
+        {inlineFullscreen && (
+          <InlineVideoControls
+            src={src}
+            videoRef={videoRef}
+            fullscreen={fullscreen}
+            fullscreenError={fullscreenError}
+            onFullscreen={() => void toggleFullscreen()}
+          />
+        )}
       </div>
-      {inlineFullscreen && (
-        <div className="flex min-h-10 flex-wrap items-center justify-end gap-x-3 gap-y-1 border-t border-border bg-card px-2 py-1">
-          {fullscreenError && (
-            <span role="status" className="flex-1 px-1 text-xs text-muted-foreground">
-              O navegador não conseguiu abrir a tela cheia.
-            </span>
-          )}
-          <Button type="button" size="sm" variant="outline" onClick={() => void toggleFullscreen()}>
-            <Maximize className="size-4" />
-            Tela cheia
-          </Button>
-        </div>
-      )}
     </>
   )
 }

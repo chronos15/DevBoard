@@ -65,7 +65,7 @@ function AccessDenied({ role, customized }: { role: AccessRole; customized?: boo
 const BARE_ROUTES = ["/login"]
 
 function AppShellContent({ children, menuOpen, setMenuOpen }: { children: React.ReactNode; menuOpen: boolean; setMenuOpen: React.Dispatch<React.SetStateAction<boolean>> }) {
-  const { hydrated, currentUserRole, currentAccessPolicy, preferences, aqsReviews, updatePreferences, activeSubId, projects, setSubactivityBrainstorm } = useStore()
+  const { shellReady, dashboardReady, hydrated, currentUserRole, currentAccessPolicy, preferences, aqsReviews, updatePreferences, activeSubId, projects, setSubactivityBrainstorm } = useStore()
   const pathname = usePathname()
   const router = useRouter()
   const focusedWorkspaceAllowed = canAccessScreen(currentUserRole, currentAccessPolicy, "followup")
@@ -74,6 +74,8 @@ function AppShellContent({ children, menuOpen, setMenuOpen }: { children: React.
     || canAccessScreen(currentUserRole, currentAccessPolicy, "chat")
 
   React.useEffect(() => {
+    if (!shellReady) return
+
     function navigateToFollowUp(detail: FollowUpOpenDetail = {}) {
       if (preferences.interfaceMode === "focused") {
         const params = new URLSearchParams()
@@ -114,14 +116,15 @@ function AppShellContent({ children, menuOpen, setMenuOpen }: { children: React.
       window.removeEventListener(OPEN_FOLLOW_UP_EVENT, onOpenFollowUp)
       window.removeEventListener("keydown", onFollowUpShortcut)
     }
-  }, [preferences.interfaceMode, router])
+  }, [preferences.interfaceMode, router, shellReady])
 
   React.useEffect(() => {
-    if (!hydrated || preferences.interfaceMode !== "focused") return
+    if (!shellReady || preferences.interfaceMode !== "focused") return
     const currentPath = window.location.pathname
     if (currentPath === "/" || currentPath.startsWith("/config") || currentPath.startsWith("/compartilhar")) return
 
     const currentSearch = new URLSearchParams(window.location.search)
+    if (!hydrated && currentPath.startsWith("/analise") && currentSearch.has("sub")) return
     let target = "/"
 
     if (currentPath.startsWith("/acompanhamento")) {
@@ -154,7 +157,7 @@ function AppShellContent({ children, menuOpen, setMenuOpen }: { children: React.
     }
 
     router.replace(target)
-  }, [aqsReviews, hydrated, pathname, preferences.interfaceMode, router])
+  }, [aqsReviews, hydrated, pathname, preferences.interfaceMode, router, shellReady])
 
   React.useEffect(() => {
     if (!hydrated) return
@@ -243,19 +246,22 @@ function AppShellContent({ children, menuOpen, setMenuOpen }: { children: React.
   const fullHeightWorkspace = focusedHome || followUpPage || myTasksPage || requestsPage || analysisPage
   const dashboardPage = !focusedMode && pathname === "/"
 
-  // A preferência de interface vem do banco. Enquanto o snapshot inicial ainda
-  // não terminou, não renderizamos o chrome do modo Completo usando o valor
-  // default. Isso elimina o flash de sidebar/topbar ao atualizar uma conta que
-  // já usa o Modo Resumido e também evita o layout recalcular duas vezes.
-  if (!hydrated && !sharePage) {
-    return <AppBootstrapScreen />
+  if (!shellReady && !sharePage) {
+    return (
+      <>
+        <AppBootstrapScreen />
+        <BackendErrorBanner />
+      </>
+    )
   }
 
-  // Deep links antigos são convertidos para o workspace Resumido pelo effect
-  // acima. Enquanto o router.replace acontece, seguramos a tela para que /chat,
-  // /acompanhamento ou /projetos nunca apareçam por um frame no layout antigo.
-  if (hydrated && focusedLegacyRoute) {
-    return <AppBootstrapScreen label="Abrindo Modo Resumido" />
+  if (focusedLegacyRoute) {
+    return (
+      <>
+        <AppBootstrapScreen label="Abrindo Modo Resumido" />
+        <BackendErrorBanner />
+      </>
+    )
   }
 
   if (sharePage) {
@@ -267,6 +273,10 @@ function AppShellContent({ children, menuOpen, setMenuOpen }: { children: React.
       </div>
     )
   }
+
+  const contentReady = hydrated || (dashboardPage && dashboardReady)
+  const routeAllowed = focusedHome && focusedWorkspaceAllowed
+    || canAccessPath(currentUserRole, currentAccessPolicy, pathname)
 
   return (
     <div className={cn(
@@ -296,17 +306,23 @@ function AppShellContent({ children, menuOpen, setMenuOpen }: { children: React.
               : "px-3 py-5 sm:px-4 sm:py-6 md:px-6 lg:px-8",
           focusedMode && pathname.startsWith("/config") && "pt-16 sm:pt-16",
         )}>
-          {hydrated ? ((preferences.interfaceMode === "focused" && pathname === "/" && focusedWorkspaceAllowed) || canAccessPath(currentUserRole, currentAccessPolicy, pathname) ? children : <AccessDenied role={currentUserRole} customized={currentAccessPolicy.enabled} />) : <AppLoadingSkeleton />}
+          {routeAllowed
+            ? (contentReady ? children : <AppLoadingSkeleton />)
+            : <AccessDenied role={currentUserRole} customized={currentAccessPolicy.enabled} />}
         </main>
         <BackendErrorBanner />
-        <BrowserNotifications />
-        <FollowUpAppBadge />
-        <TimerIdleGuard />
-        <FocusedRunningTimer />
-        <DeveloperShiftNotifier />
-        <DeveloperAutomationAgent />
-        <IncomingCallCenter />
-        <MeetingSessionHost />
+        {hydrated && (
+          <>
+            <BrowserNotifications />
+            <FollowUpAppBadge />
+            <TimerIdleGuard />
+            <FocusedRunningTimer />
+            <DeveloperShiftNotifier />
+            <DeveloperAutomationAgent />
+            <IncomingCallCenter />
+            <MeetingSessionHost />
+          </>
+        )}
       </div>
     </div>
   )

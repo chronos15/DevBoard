@@ -174,6 +174,8 @@ export type StoreContextValue = {
   currentAccessPolicy: MemberAccessPolicy
   runningSubIds: string[]
   activeSubId: string | null
+  shellReady: boolean
+  dashboardReady: boolean
   hydrated: boolean
   chatHydrated: boolean
   refreshing: boolean
@@ -790,7 +792,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [preferences, setPreferences] = React.useState<UserPreferences>(DEFAULT_PREFERENCES)
   const [workSessions, setWorkSessions] = React.useState<WorkSession[]>([])
   const [workItemTypes, setWorkItemTypes] = React.useState<WorkItemType[]>([])
+  const [shellReady, setShellReady] = React.useState(false)
+  const [dashboardReady, setDashboardReady] = React.useState(false)
   const [hydrated, setHydrated] = React.useState(false)
+  const initialLoadCompletedRef = React.useRef(false)
+  const refreshAllInFlightRef = React.useRef<Promise<void> | null>(null)
   const [chatHydrated, setChatHydrated] = React.useState(false)
   const [refreshing, setRefreshing] = React.useState(false)
   const [lastError, setLastError] = React.useState<string | null>(null)
@@ -992,77 +998,110 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     })
   }, [coalesceRefresh, fail, supabase, workspaceId])
 
-  const refreshAll = React.useCallback(async () => {
-    setRefreshing(true)
-    setChatHydrated(false)
-    try {
-      const identity = await loadIdentity(supabase)
-      setWorkspaceId(identity.workspaceId)
-      setCurrentUserId(identity.user.id)
-      setCurrentUserRole(identity.role)
+  const refreshAll = React.useCallback(() => {
+    if (refreshAllInFlightRef.current) return refreshAllInFlightRef.current
 
-      const loadInBackground = <T,>(request: Promise<T>, apply: (value: T) => void, message: string) => {
-        void request.then(apply).catch((error) => fail(error, message))
-      }
-
-      const [nextMembers, nextProjects, nextPreferences, nextWorkSessions, nextAqsReviews, nextServiceRequests, nextAccessPolicy] = await Promise.all([
-        loadMembers(supabase, identity.workspaceId),
-        loadProjects(supabase, identity.workspaceId),
-        loadPreferences(supabase, identity.user.id),
-        loadWorkSessions(supabase),
-        loadAqsReviews(supabase, identity.workspaceId),
-        loadServiceRequests(supabase, identity.workspaceId),
-        loadMyWorkspaceAccess(supabase, identity.role),
-      ])
-
-      setMembers(nextMembers)
-      setProjects(nextProjects)
-      setPreferences(nextPreferences)
-      setWorkSessions(nextWorkSessions)
-      setAqsReviews(nextAqsReviews)
-      setServiceRequests(nextServiceRequests)
-      setCurrentAccessPolicy(nextAccessPolicy)
+    const run = async () => {
+      setRefreshing(true)
+      setChatHydrated(false)
       setLastError(null)
-      setHydrated(true)
-      setRefreshing(false)
+      try {
+        const identity = await loadIdentity(supabase)
+        const { workspaceId: nextWorkspaceId, user, role } = identity
+        const isFirstDashboard = !initialLoadCompletedRef.current && window.location.pathname === "/"
+          && (role === "admin" || role === "developer")
 
-      loadInBackground(loadNotifications(supabase, identity.user.id), setNotifications, "Não foi possível carregar as notificações")
-      loadInBackground(loadSupportTopics(supabase, identity.workspaceId), setSupportTopics, "Não foi possível carregar os tópicos")
-      loadInBackground(loadServiceRequestUnits(supabase, identity.workspaceId), setServiceRequestUnits, "Não foi possível carregar as unidades")
-      loadInBackground(loadWorkItemTypes(supabase, identity.workspaceId), setWorkItemTypes, "Não foi possível carregar os tipos de atividade")
+        const access = Promise.all([
+          loadPreferences(supabase, user.id),
+          loadMyWorkspaceAccess(supabase, role),
+        ]).then(([nextPreferences, nextAccessPolicy]) => {
+          setWorkspaceId(nextWorkspaceId)
+          setCurrentUserId(user.id)
+          setCurrentUserRole(role)
+          setCurrentAccessPolicy(nextAccessPolicy)
+          setPreferences(nextPreferences)
+          setShellReady(true)
+          return nextPreferences
+        })
+        const team = loadMembers(supabase, nextWorkspaceId).then(setMembers)
+        const sessions = loadWorkSessions(supabase).then(setWorkSessions)
+        const loadQueues = () => Promise.all([
+          loadAqsReviews(supabase, nextWorkspaceId).then(setAqsReviews),
+          loadServiceRequests(supabase, nextWorkspaceId).then(setServiceRequests),
+        ])
 
-      void Promise.all([
-        loadChatConversations(supabase, identity.workspaceId),
-        loadMeetings(supabase, identity.workspaceId),
-      ])
-        .then(([nextChat, nextMeetings]) => {
-          setChatConversations((current) => nextChat.map((conversation) => {
-            const previous = current.find((item) => item.id === conversation.id)
-            if (!previous) return conversation
-            const merged = mergeChatMessages(
-              previous.messages,
-              conversation.messages,
-              loadedChatHistoryIdsRef.current.has(conversation.id),
-            )
-            const hasLocalDelivery = merged.some(isOptimisticChatMessage)
-            return {
-              ...conversation,
-              updatedAt: hasLocalDelivery && previous.updatedAt > conversation.updatedAt ? previous.updatedAt : conversation.updatedAt,
-              messages: merged,
+        if (isFirstDashboard) {
+          const dashboard = access.then(async (nextPreferences) => {
+            if (nextPreferences.interfaceMode === "complete") {
+              await Promise.all([
+                team, sessions,
+                loadProjects(supabase, nextWorkspaceId, { includeHistory: false }).then(setProjects),
+              ])
+              setDashboardReady(true)
             }
-          }))
-          setChatMeetings(nextMeetings)
-        })
-        .catch((error) => {
-          fail(error, "Não foi possível carregar o chat e as reuniões")
-        })
-        .finally(() => setChatHydrated(true))
-    } catch (error) {
-      fail(error, "Não foi possível carregar os dados do TaskBoard")
-      setRefreshing(false)
-      setHydrated(true)
-      setChatHydrated(true)
+            await Promise.all([
+              loadProjects(supabase, nextWorkspaceId).then(setProjects),
+              loadQueues(),
+            ])
+          })
+          await Promise.all([team, sessions, dashboard])
+        } else {
+          await Promise.all([
+            team, sessions, access,
+            loadProjects(supabase, nextWorkspaceId).then(setProjects),
+            loadQueues(),
+          ])
+        }
+
+        initialLoadCompletedRef.current = true
+        setHydrated(true)
+
+        const loadInBackground = <T,>(request: Promise<T>, apply: (value: T) => void, message: string) => {
+          void request.then(apply).catch((error) => fail(error, message))
+        }
+
+        loadInBackground(loadNotifications(supabase, user.id), setNotifications, "Não foi possível carregar as notificações")
+        loadInBackground(loadSupportTopics(supabase, nextWorkspaceId), setSupportTopics, "Não foi possível carregar os tópicos")
+        loadInBackground(loadServiceRequestUnits(supabase, nextWorkspaceId), setServiceRequestUnits, "Não foi possível carregar as unidades")
+        loadInBackground(loadWorkItemTypes(supabase, nextWorkspaceId), setWorkItemTypes, "Não foi possível carregar os tipos de atividade")
+
+        void Promise.all([
+          loadChatConversations(supabase, nextWorkspaceId),
+          loadMeetings(supabase, nextWorkspaceId),
+        ])
+          .then(([nextChat, nextMeetings]) => {
+            setChatConversations((current) => nextChat.map((conversation) => {
+              const previous = current.find((item) => item.id === conversation.id)
+              if (!previous) return conversation
+              const merged = mergeChatMessages(
+                previous.messages,
+                conversation.messages,
+                loadedChatHistoryIdsRef.current.has(conversation.id),
+              )
+              const hasLocalDelivery = merged.some(isOptimisticChatMessage)
+              return {
+                ...conversation,
+                updatedAt: hasLocalDelivery && previous.updatedAt > conversation.updatedAt ? previous.updatedAt : conversation.updatedAt,
+                messages: merged,
+              }
+            }))
+            setChatMeetings(nextMeetings)
+          })
+          .catch((error) => {
+            fail(error, "Não foi possível carregar o chat e as reuniões")
+          })
+          .finally(() => setChatHydrated(true))
+      } catch (error) {
+        fail(error, "Não foi possível carregar os dados do TaskBoard")
+        setChatHydrated(true)
+      } finally {
+        setRefreshing(false)
+      }
     }
+
+    const pending = run().finally(() => { refreshAllInFlightRef.current = null })
+    refreshAllInFlightRef.current = pending
+    return pending
   }, [fail, supabase])
 
   React.useEffect(() => {
@@ -3884,6 +3923,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     currentAccessPolicy,
     runningSubIds,
     activeSubId,
+    shellReady,
+    dashboardReady,
     hydrated,
     chatHydrated,
     refreshing,
@@ -3988,7 +4029,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     createWorkItemType, updateWorkItemType, deleteWorkItemType, setActivityType, setSubactivityType,
     addSubactivityAttachments, addAqsReviewAttachments, addSubactivityComment, editSubactivityComment, addFollowUpComment, addFollowUpAttachments, deleteFollowUpComment, deleteFollowUpAttachment, removeFollowUpMember, canManageSubactivity, chatConversations, chatMeetings,
     answerMeetingInvite, createChatGroup, createMeeting, startActivityMeeting, inviteMeetingUser, currentUserId, currentUserRole, currentAccessPolicy, deleteActivity, deleteChatGroup,
-    endMeeting, ensureDirectConversation, heartbeatMeeting, hydrated, chatHydrated, joinMeeting, lastError, leaveMeeting, loadChatHistory, deleteDirectConversation, leaveChatGroup,
+    endMeeting, ensureDirectConversation, heartbeatMeeting, shellReady, dashboardReady, hydrated, chatHydrated, joinMeeting, lastError, leaveMeeting, loadChatHistory, deleteDirectConversation, leaveChatGroup,
     markAllNotificationsRead, markFollowUpContextRead, markNotificationRead,
     memberPresence, presenceReady, members, notifications, aqsReviews, supportTopics, serviceRequests, serviceRequestUnits, preferences, projects, refreshAll, refreshing, runningSubIds, retryChatMessage, sendChatAudio, sendChatMedia, sendChatMessage, editChatMessage, setMemberRole,
     setProjectAttachmentActive, setActivityAttachmentActive, setSubStatus, requestSubactivityApproval, decideSubactivityApproval, setSubactivityBrainstorm, setSubactivityFocus, setSubactivityAttachmentActive, signOut, startTimer, stopTimer, startAqsReview, completeAqsReview, revokeAqsReview, createSupportTopic, addSupportTopicAttachments, startSupportTopicAnalysis, revokeSupportTopic, sendSupportTopicToActivity,

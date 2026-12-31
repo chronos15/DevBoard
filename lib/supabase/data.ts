@@ -215,25 +215,29 @@ export async function loadWorkItemTypes(supabase: SupabaseClient, workspaceId: s
   }))
 }
 
-export async function loadProjects(supabase: SupabaseClient, workspaceId: string): Promise<Project[]> {
+export async function loadProjects(
+  supabase: SupabaseClient,
+  workspaceId: string,
+  { includeHistory = true }: { includeHistory?: boolean } = {},
+): Promise<Project[]> {
   const { data, error } = await supabase
     .from('projects')
     .select(`
       id,name,icon,icon_image_path,client,description,tag,priority,due_date,version,build,repository,modules,subjects,responsible_departments,created_at,updated_at,
       project_members(user_id),
-      project_comments(id,author_id,content,created_at),
+      ${includeHistory ? `project_comments(id,author_id,content,created_at),
       attachments!attachments_project_id_fkey(id,name,mime_type,size_bytes,kind,storage_path,uploaded_by,active,status_changed_at,status_changed_by,message_group_id,created_at),
-      project_logs(id,actor_id,type,title,description,subactivity_id,created_at),
+      project_logs(id,actor_id,type,title,description,subactivity_id,created_at),` : ""}
       project_versions(id,version,build,created_at),
       activities(
         id,title,type_id,build,linked_os,priority,related_module,subject,responsible_department,created_at,
         activity_assignees(user_id),
-        attachments!attachments_activity_id_fkey(id,name,mime_type,size_bytes,kind,storage_path,uploaded_by,active,status_changed_at,status_changed_by,message_group_id,created_at),
+        ${includeHistory ? "attachments!attachments_activity_id_fkey(id,name,mime_type,size_bytes,kind,storage_path,uploaded_by,active,status_changed_at,status_changed_by,message_group_id,created_at)," : ""}
         subactivities(
           id,title,type_id,status,estimated_hours,tracked_seconds,manual_adjustment_seconds,timer_started_at,assignee_id,linked_os,build,approval_user_id,approval_requested_by,approval_requested_at,needs_attention,attention_message,brainstorm_mode,is_focus,focus_marked_at,focus_marked_by,created_at,updated_at,
-          subactivity_members(user_id),
+          subactivity_members(user_id)${includeHistory ? `,
           subactivity_comments(id,author_id,content,mentions,reply_to_comment_id,reply_target_kind,reply_target_id,reply_snapshot,message_group_id,created_at,edited_at),
-          attachments!attachments_subactivity_id_fkey(id,name,mime_type,size_bytes,kind,storage_path,uploaded_by,active,status_changed_at,status_changed_by,message_group_id,created_at)
+          attachments!attachments_subactivity_id_fkey(id,name,mime_type,size_bytes,kind,storage_path,uploaded_by,active,status_changed_at,status_changed_by,message_group_id,created_at)` : ""}
         )
       )
     `)
